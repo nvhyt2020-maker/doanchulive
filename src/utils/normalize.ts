@@ -68,6 +68,20 @@ export function isSafeMediaUrl(url: string): boolean {
 }
 
 /**
+ * Validates that a TikTok bridge WebSocket URL uses ws: or wss:.
+ */
+export function isSafeWebSocketUrl(url: string): boolean {
+  const trimmed = url.trim();
+  if (!trimmed) return false;
+  try {
+    const parsed = new URL(trimmed);
+    return parsed.protocol === 'ws:' || parsed.protocol === 'wss:';
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Fisher-Yates shuffle returning a new array without mutating the source.
  */
 export function shuffleArray<T>(items: T[]): T[] {
@@ -79,37 +93,69 @@ export function shuffleArray<T>(items: T[]): T[] {
   return copy;
 }
 
-/**
- * Detects slash-separated letter/word hints (e.g. "M/A/I/M/A/I" or "Ăn/Bát/Cháo/Đá")
- * so the Live Game stage can render them as bold, scannable tiles.
- */
-export function splitQuestionHintTiles(text: string): {
-  stem: string;
+export interface ParsedQuestionDisplay {
+  leadIn: string;
+  clueText: string;
   tiles: string[];
-} {
+}
+
+/**
+ * Splits a question into:
+ * - leadIn: introductory instruction ("Ghép từ...", "Điền từ còn thiếu vào câu tục ngữ sau:")
+ * - tiles: slash-separated letter/word hints (e.g. "M/A/I/M/A/I" or "Ăn/Bát/Cháo/Đá")
+ * - clueText: text clue after a colon when no slash tiles are present
+ */
+export function splitQuestionHintTiles(text: string): ParsedQuestionDisplay {
   const trimmed = text.trim();
-  const match = trimmed.match(/^(.*?)([:\?])\s*([^\s/]+(?:\/[^\s/]+){2,})\s*$/);
-  if (!match) {
-    const fallbackMatch = trimmed.match(
-      /^(.*?)\s+((?:[^\s/]+\/){2,}[^\s/]+)\s*$/
-    );
-    if (!fallbackMatch) {
-      return { stem: trimmed, tiles: [] };
-    }
+
+  // Case 1: Slash-separated tiles after ":" or "?"
+  const tileAfterPunct = trimmed.match(
+    /^(.*?)([:\?])\s*([^\s/]+(?:\/[^\s/]+){2,})\s*$/
+  );
+  if (tileAfterPunct) {
     return {
-      stem: fallbackMatch[1].trim(),
-      tiles: fallbackMatch[2]
+      leadIn: `${tileAfterPunct[1].trim()}${tileAfterPunct[2]}`,
+      clueText: '',
+      tiles: tileAfterPunct[3]
         .split('/')
         .map((t) => t.trim())
         .filter(Boolean),
     };
   }
 
+  // Case 2: Slash-separated tiles after whitespace
+  const tileAfterSpace = trimmed.match(
+    /^(.*?)\s+((?:[^\s/]+\/){2,}[^\s/]+)\s*$/
+  );
+  if (tileAfterSpace) {
+    return {
+      leadIn: tileAfterSpace[1].trim(),
+      clueText: '',
+      tiles: tileAfterSpace[2]
+        .split('/')
+        .map((t) => t.trim())
+        .filter(Boolean),
+    };
+  }
+
+  // Case 3: Colon separating lead-in prompt and clue text (proverbs, riddles, fill-in-the-blank)
+  const colonIdx = trimmed.indexOf(':');
+  if (colonIdx > 0 && colonIdx < trimmed.length - 1) {
+    const before = trimmed.slice(0, colonIdx + 1).trim();
+    const after = trimmed.slice(colonIdx + 1).trim();
+    if (before && after) {
+      return {
+        leadIn: before,
+        clueText: after,
+        tiles: [],
+      };
+    }
+  }
+
+  // Case 4: Single-sentence question without explicit lead-in separator
   return {
-    stem: `${match[1].trim()}${match[2]}`,
-    tiles: match[3]
-      .split('/')
-      .map((t) => t.trim())
-      .filter(Boolean),
+    leadIn: '',
+    clueText: trimmed,
+    tiles: [],
   };
 }

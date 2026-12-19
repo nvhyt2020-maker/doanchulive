@@ -11,10 +11,13 @@ import {
   Clock,
   Maximize2,
   Minimize2,
+  Monitor,
   Pause,
   Play,
   RotateCcw,
   SkipForward,
+  Smartphone,
+  Trophy,
   Volume2,
   VolumeX,
   X,
@@ -24,10 +27,15 @@ import type {
   AnswerOutcome,
   AnswerRecord,
   GameSettings,
+  LeaderboardEntry,
   LiveQuestion,
+  StageLayoutMode,
+  TikTokComment,
+  TikTokConnectionState,
 } from '../types/game';
 import { gameAudio } from '../utils/audio';
 import { isAnswerCorrect, splitQuestionHintTiles } from '../utils/normalize';
+import { TikTokBridgeClient } from '../utils/tiktokClient';
 
 type LivePhase = 'PLAYING' | 'PAUSED' | 'FEEDBACK' | 'SUMMARY';
 
@@ -47,6 +55,7 @@ export function LiveGameView({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const advanceTimerRef = useRef<number | null>(null);
+  const tiktokClientRef = useRef<TikTokBridgeClient | null>(null);
 
   const [currentIndex, setCurrentIndex] = useState(0);
   const [phase, setPhase] = useState<LivePhase>('PLAYING');
@@ -55,20 +64,55 @@ export function LiveGameView({
   const [muted, setMuted] = useState(false);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [imgFailed, setImgFailed] = useState(false);
+  const [layoutMode, setLayoutMode] = useState<StageLayoutMode>(
+    settings.layoutMode || 'landscape'
+  );
   const [lastOutcome, setLastOutcome] = useState<AnswerOutcome | null>(null);
   const [lastSubmitted, setLastSubmitted] = useState('');
+  const [lastWinner, setLastWinner] = useState<{
+    nickname: string;
+    uniqueId: string;
+  } | null>(null);
   const [records, setRecords] = useState<AnswerRecord[]>([]);
 
+  // TikTok LIVE state
+  const [tiktokState, setTiktokState] =
+    useState<TikTokConnectionState>('disconnected');
+  const [tiktokMsg, setTiktokMsg] = useState('');
+  const [recentComments, setRecentComments] = useState<TikTokComment[]>([]);
+  const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
+
   const currentQuestion = questions[currentIndex];
-  const { stem, tiles } = useMemo(
+  const isVertical = layoutMode === 'vertical';
+
+  const { leadIn, clueText, tiles } = useMemo(
     () =>
       currentQuestion
         ? splitQuestionHintTiles(currentQuestion.text)
-        : { stem: '', tiles: [] },
+        : { leadIn: '', clueText: '', tiles: [] },
     [currentQuestion]
   );
 
-  // Start background music on mount and stop on unmount
+  // Refs to avoid stale closures inside WebSocket message callback
+  const phaseRef = useRef(phase);
+  const currentQuestionRef = useRef(currentQuestion);
+  const resolveRef = useRef<
+    (
+      outcome: AnswerOutcome,
+      submittedText: string,
+      winner?: { nickname: string; uniqueId: string; avatar?: string }
+    ) => void
+  >(() => {});
+
+  useEffect(() => {
+    phaseRef.current = phase;
+  }, [phase]);
+
+  useEffect(() => {
+    currentQuestionRef.current = currentQuestion;
+  }, [currentQuestion]);
+
+  // Start background music & listen for fullscreen changes
   useEffect(() => {
     gameAudio.setMuted(false);
     gameAudio.startBackground(settings.bgMusicUrl);
@@ -87,13 +131,61 @@ export function LiveGameView({
     };
   }, [settings.bgMusicUrl]);
 
-  // Reset per-question image fallback and focus input
+  // Connect to TikTok LIVE bridge when enabled
+  useEffect(() => {
+    if (!settings.tiktokEnabled || !settings.tiktokUsername || !settings.tiktokBridgeUrl) {
+      return;
+    }
+
+    const client = new TikTokBridgeClient({
+      onStatus: (state, message) => {
+        setTiktokState(state);
+        setTiktokMsg(message || '');
+      },
+      onComment: (incoming) => {
+        setRecentComments((prev) => [incoming, ...prev].slice(0, 3));
+
+        if (phaseRef.current !== 'PLAYING') return;
+        const activeQ = currentQuestionRef.current;
+        if (!activeQ) return;
+
+        if (
+          isAnswerCorrect(
+            incoming.comment,
+            activeQ.answers,
+            settings.ignoreDiacritics
+          )
+        ) {
+          resolveRef.current('correct', incoming.comment, {
+            nickname: incoming.nickname,
+            uniqueId: incoming.uniqueId,
+            avatar: incoming.avatar,
+          });
+        }
+      },
+    });
+
+    tiktokClientRef.current = client;
+    client.connect(settings.tiktokBridgeUrl, settings.tiktokUsername);
+
+    return () => {
+      client.disconnect();
+      tiktokClientRef.current = null;
+    };
+  }, [
+    settings.tiktokEnabled,
+    settings.tiktokBridgeUrl,
+    settings.tiktokUsername,
+    settings.ignoreDiacritics,
+  ]);
+
+  // Reset per-question image fallback and focus manual input in landscape mode
   useEffect(() => {
     setImgFailed(false);
-    if (phase === 'PLAYING') {
+    if (phase === 'PLAYING' && !settings.tiktokEnabled) {
       inputRef.current?.focus();
     }
-  }, [currentIndex, phase]);
+  }, [currentIndex, phase, settings.tiktokEnabled]);
 
   const moveToNextOrFinish = useCallback(() => {
     if (advanceTimerRef.current !== null) {
@@ -103,6 +195,7 @@ export function LiveGameView({
     setUserInput('');
     setLastOutcome(null);
     setLastSubmitted('');
+    setLastWinner(null);
     if (currentIndex + 1 >= questions.length) {
       setPhase('SUMMARY');
     } else {
@@ -113,13 +206,50 @@ export function LiveGameView({
   }, [currentIndex, questions.length, settings.secondsPerQuestion]);
 
   const resolveQuestion = useCallback(
-    (outcome: AnswerOutcome, submittedText: string) => {
+    (
+      outcome: AnswerOutcome,
+      submittedText: string,
+      winner?: { nickname: string; uniqueId: string; avatar?: string }
+    ) => {
       if (!currentQuestion || phase === 'FEEDBACK' || phase === 'SUMMARY') return;
 
       const timeUsedSec = Math.max(0, settings.secondsPerQuestion - timeLeft);
       setLastOutcome(outcome);
       setLastSubmitted(submittedText);
+      setLastWinner(
+        winner ? { nickname: winner.nickname, uniqueId: winner.uniqueId } : null
+      );
       setPhase('FEEDBACK');
+
+      if (outcome === 'correct' && winner) {
+        setLeaderboard((prev) => {
+          const existing = prev.find((p) => p.uniqueId === winner.uniqueId);
+          const next = existing
+            ? prev.map((p) =>
+                p.uniqueId === winner.uniqueId
+                  ? {
+                      ...p,
+                      nickname: winner.nickname,
+                      score: p.score + 1,
+                      lastCorrectAt: Date.now(),
+                    }
+                  : p
+              )
+            : [
+                ...prev,
+                {
+                  uniqueId: winner.uniqueId,
+                  nickname: winner.nickname,
+                  avatar: winner.avatar,
+                  score: 1,
+                  lastCorrectAt: Date.now(),
+                },
+              ];
+          return next.sort(
+            (a, b) => b.score - a.score || a.lastCorrectAt - b.lastCorrectAt
+          );
+        });
+      }
 
       setRecords((prev) => [
         ...prev,
@@ -131,6 +261,8 @@ export function LiveGameView({
           correctAnswers: currentQuestion.answers,
           outcome,
           timeUsedSec,
+          winnerNickname: winner?.nickname,
+          winnerUniqueId: winner?.uniqueId,
         },
       ]);
 
@@ -158,6 +290,10 @@ export function LiveGameView({
       moveToNextOrFinish,
     ]
   );
+
+  useEffect(() => {
+    resolveRef.current = resolveQuestion;
+  }, [resolveQuestion]);
 
   // Countdown timer loop
   useEffect(() => {
@@ -213,6 +349,7 @@ export function LiveGameView({
 
   const handleExit = async () => {
     gameAudio.stopBackground();
+    tiktokClientRef.current?.disconnect();
     if (document.fullscreenElement) {
       try {
         await document.exitFullscreen();
@@ -232,6 +369,8 @@ export function LiveGameView({
     0,
     Math.min(100, (timeLeft / Math.max(1, settings.secondsPerQuestion)) * 100)
   );
+
+  const topLeaderboard = leaderboard.slice(0, isVertical ? 3 : 5);
 
   // Summary Screen
   if (phase === 'SUMMARY' || !currentQuestion) {
@@ -275,13 +414,46 @@ export function LiveGameView({
             </div>
           </div>
 
+          {/* TikTok Leaderboard Summary */}
+          {leaderboard.length > 0 && (
+            <section className="mt-8 rounded-2xl border border-[#F5C451]/35 bg-black/30 p-6">
+              <h2 className="flex items-center gap-2 font-display text-xl font-bold text-[#FFE082]">
+                <Trophy className="h-5 w-5" />
+                <span>Bảng xếp hạng người chơi TikTok LIVE</span>
+              </h2>
+              <div className="mt-4 divide-y divide-white/10">
+                {leaderboard.slice(0, 10).map((entry, idx) => (
+                  <div
+                    key={entry.uniqueId}
+                    className="flex items-center justify-between gap-4 py-3 text-sm"
+                  >
+                    <div className="flex items-center gap-3 min-w-0">
+                      <span className="w-6 font-mono font-bold tabular-nums text-[#F5D07E]">
+                        {idx + 1}.
+                      </span>
+                      <span className="truncate font-semibold text-white">
+                        {entry.nickname}
+                      </span>
+                      <span className="truncate text-xs text-white/55">
+                        @{entry.uniqueId}
+                      </span>
+                    </div>
+                    <span className="font-mono font-bold tabular-nums text-[#5EE3AE] whitespace-nowrap">
+                      {entry.score} điểm
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </section>
+          )}
+
           <div className="mt-8 overflow-x-auto rounded-2xl border border-white/15 bg-black/25">
             <table className="w-full min-w-[600px] text-left text-sm">
               <thead>
                 <tr className="border-b border-white/15 text-xs text-white/70">
                   <th className="px-4 py-3">#</th>
                   <th className="px-4 py-3">Câu hỏi</th>
-                  <th className="px-4 py-3">Bạn trả lời</th>
+                  <th className="px-4 py-3">Người thắng / Trả lời</th>
                   <th className="px-4 py-3">Đáp án đúng</th>
                   <th className="px-4 py-3 text-right">Kết quả</th>
                 </tr>
@@ -294,7 +466,9 @@ export function LiveGameView({
                     </td>
                     <td className="px-4 py-3 text-white">{r.questionText}</td>
                     <td className="px-4 py-3 text-white/80">
-                      {r.userAnswer || '—'}
+                      {r.winnerNickname
+                        ? `${r.winnerNickname} — "${r.userAnswer}"`
+                        : r.userAnswer || '—'}
                     </td>
                     <td className="px-4 py-3 font-medium text-[#F5D07E]">
                       {r.correctAnswers.join(' | ')}
@@ -326,193 +500,349 @@ export function LiveGameView({
   return (
     <div
       ref={containerRef}
-      className="relative flex min-h-screen w-full flex-col overflow-hidden bg-[#0D1F1A] text-white"
+      className={`relative flex min-h-screen w-full items-center justify-center bg-[#060F0C] text-white ${
+        isVertical ? 'p-0 sm:py-4' : ''
+      }`}
     >
-      {/* Dynamic Random Background Image */}
-      {!imgFailed ? (
-        <img
-          src={currentQuestion.backgroundImage}
-          alt="Hình nền câu hỏi Live Game"
-          referrerPolicy="no-referrer"
-          onError={() => setImgFailed(true)}
-          className="absolute inset-0 h-full w-full object-cover"
-        />
-      ) : (
-        <div className="absolute inset-0 bg-gradient-to-br from-[#0F2F25] via-[#0D1F1A] to-[#081310]" />
-      )}
+      {/* Inner Stage: Full width in landscape, crisp 9:16 frame in vertical TikTok mode */}
+      <div
+        className={`relative flex flex-col overflow-hidden bg-[#0D1F1A] ${
+          isVertical
+            ? 'h-screen w-full max-w-[460px] sm:h-[calc(100vh-2rem)] sm:aspect-[9/16] sm:rounded-2xl sm:border sm:border-white/15 sm:shadow-2xl'
+            : 'min-h-screen w-full'
+        }`}
+      >
+        {/* Dynamic Random Background Image */}
+        {!imgFailed ? (
+          <img
+            src={currentQuestion.backgroundImage}
+            alt="Hình nền câu hỏi Live Game"
+            referrerPolicy="no-referrer"
+            onError={() => setImgFailed(true)}
+            className="absolute inset-0 h-full w-full object-cover"
+          />
+        ) : (
+          <div className="absolute inset-0 bg-gradient-to-br from-[#0F2F25] via-[#0D1F1A] to-[#081310]" />
+        )}
 
-      {/* Measured contrast scrim for guaranteed WCAG legibility */}
-      <div className="absolute inset-0 bg-gradient-to-b from-black/70 via-black/55 to-black/80" />
+        {/* Measured contrast scrim for guaranteed WCAG legibility */}
+        <div className="absolute inset-0 bg-gradient-to-b from-black/75 via-black/58 to-black/82" />
 
-      {/* Top Countdown Progress Line */}
-      <div className="relative z-10 h-1.5 w-full bg-white/15">
-        <div
-          className={`h-full transition-transform duration-1000 linear origin-left ${
-            timeLeft <= 5 ? 'bg-[#EF4444]' : 'bg-[#E0A93E]'
-          }`}
-          style={{ transform: `scaleX(${progressPct / 100})` }}
-        />
-      </div>
-
-      {/* Unobtrusive Top HUD */}
-      <header className="relative z-10 flex flex-wrap items-center justify-between gap-3 px-4 py-4 sm:px-8">
-        <div className="flex items-center gap-3 text-sm font-medium text-white/90 sm:text-base tabular-nums">
-          <span>
-            Câu {currentIndex + 1}/{questions.length}
-          </span>
-          <span aria-hidden="true" className="text-white/40">
-            ·
-          </span>
-          <span className="truncate max-w-[180px] sm:max-w-none">
-            {currentQuestion.topicName}
-          </span>
-          <span aria-hidden="true" className="text-white/40">
-            ·
-          </span>
-          <span>Điểm: {scoreCount}</span>
+        {/* Top Countdown Progress Line */}
+        <div className="relative z-10 h-1.5 w-full bg-white/15">
+          <div
+            className={`h-full origin-left transition-transform duration-1000 linear ${
+              timeLeft <= 5 ? 'bg-[#EF4444]' : 'bg-[#E0A93E]'
+            }`}
+            style={{ transform: `scaleX(${progressPct / 100})` }}
+          />
         </div>
 
-        <div className="flex items-center gap-2">
-          <div
-            className={`mr-1 inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 font-mono text-lg font-bold tabular-nums sm:text-xl ${
-              timeLeft <= 5
-                ? 'bg-[#B42318]/85 text-white'
-                : 'bg-black/45 text-[#F5D07E]'
-            }`}
-          >
-            <Clock className="h-4 w-4 sm:h-5 sm:w-5" />
-            <span>{String(timeLeft).padStart(2, '0')}s</span>
+        {/* Unobtrusive Top HUD */}
+        <header
+          className={`relative z-10 flex flex-wrap items-center justify-between gap-2 px-4 py-3 ${
+            isVertical ? 'sm:px-4' : 'sm:px-8 sm:py-4'
+          }`}
+        >
+          <div className="flex min-w-0 items-center gap-2 text-xs font-medium text-white/90 sm:text-sm tabular-nums">
+            <span className="whitespace-nowrap">
+              Câu {currentIndex + 1}/{questions.length}
+            </span>
+            <span aria-hidden="true" className="text-white/40">
+              ·
+            </span>
+            <span className="truncate max-w-[140px] sm:max-w-[220px]">
+              {currentQuestion.topicName}
+            </span>
+            {!isVertical && (
+              <>
+                <span aria-hidden="true" className="text-white/40">
+                  ·
+                </span>
+                <span className="whitespace-nowrap">Điểm: {scoreCount}</span>
+              </>
+            )}
           </div>
 
-          <button
-            type="button"
-            onClick={handleToggleMute}
-            aria-label={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
-            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg bg-black/40 text-white transition-colors hover:bg-black/65"
-          >
-            {muted ? <VolumeX className="h-5 w-5" /> : <Volume2 className="h-5 w-5" />}
-          </button>
+          <div className="flex items-center gap-1.5">
+            <div
+              className={`mr-1 inline-flex items-center gap-1 rounded-lg px-2.5 py-1 font-mono text-base font-bold tabular-nums ${
+                timeLeft <= 5
+                  ? 'bg-[#B42318]/85 text-white'
+                  : 'bg-black/45 text-[#F5D07E]'
+              }`}
+            >
+              <Clock className="h-4 w-4" />
+              <span>{String(timeLeft).padStart(2, '0')}s</span>
+            </div>
 
-          <button
-            type="button"
-            onClick={() =>
-              setPhase((cur) => (cur === 'PLAYING' ? 'PAUSED' : cur === 'PAUSED' ? 'PLAYING' : cur))
-            }
-            disabled={phase === 'FEEDBACK'}
-            aria-label={phase === 'PAUSED' ? 'Tiếp tục' : 'Tạm dừng'}
-            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg bg-black/40 text-white transition-colors hover:bg-black/65 disabled:opacity-40"
-          >
-            {phase === 'PAUSED' ? (
-              <Play className="h-5 w-5" />
-            ) : (
-              <Pause className="h-5 w-5" />
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={() =>
+                setLayoutMode((cur) =>
+                  cur === 'landscape' ? 'vertical' : 'landscape'
+                )
+              }
+              aria-label={isVertical ? 'Chuyển sang màn hình ngang' : 'Chuyển sang khung dọc 9:16'}
+              title={isVertical ? 'Khung ngang' : 'Khung dọc 9:16 TikTok'}
+              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg bg-black/40 text-white transition-colors hover:bg-black/65"
+            >
+              {isVertical ? (
+                <Monitor className="h-4 w-4" />
+              ) : (
+                <Smartphone className="h-4 w-4" />
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={handleToggleFullscreen}
-            aria-label={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
-            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg bg-black/40 text-white transition-colors hover:bg-black/65"
-          >
-            {isFullscreen ? (
-              <Minimize2 className="h-5 w-5" />
-            ) : (
-              <Maximize2 className="h-5 w-5" />
-            )}
-          </button>
+            <button
+              type="button"
+              onClick={handleToggleMute}
+              aria-label={muted ? 'Bật âm thanh' : 'Tắt âm thanh'}
+              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg bg-black/40 text-white transition-colors hover:bg-black/65"
+            >
+              {muted ? (
+                <VolumeX className="h-4 w-4" />
+              ) : (
+                <Volume2 className="h-4 w-4" />
+              )}
+            </button>
 
-          <button
-            type="button"
-            onClick={handleExit}
-            aria-label="Thoát Live Game"
-            className="flex h-10 w-10 cursor-pointer items-center justify-center rounded-lg bg-black/40 text-white transition-colors hover:bg-[#B42318]"
-          >
-            <X className="h-5 w-5" />
-          </button>
-        </div>
-      </header>
+            <button
+              type="button"
+              onClick={() =>
+                setPhase((cur) =>
+                  cur === 'PLAYING'
+                    ? 'PAUSED'
+                    : cur === 'PAUSED'
+                    ? 'PLAYING'
+                    : cur
+                )
+              }
+              disabled={phase === 'FEEDBACK'}
+              aria-label={phase === 'PAUSED' ? 'Tiếp tục' : 'Tạm dừng'}
+              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg bg-black/40 text-white transition-colors hover:bg-black/65 disabled:opacity-40"
+            >
+              {phase === 'PAUSED' ? (
+                <Play className="h-4 w-4" />
+              ) : (
+                <Pause className="h-4 w-4" />
+              )}
+            </button>
 
-      {/* Main Question Stage */}
-      <main className="relative z-10 mx-auto flex w-full max-w-5xl flex-1 flex-col items-center justify-center px-4 py-6 text-center sm:px-8">
-        <div key={currentQuestion.id} className="w-full animate-stage-in">
-          <h1
-            className="mx-auto max-w-4xl font-display font-bold leading-[1.22] tracking-tight text-white drop-shadow-sm"
-            style={{
-              fontSize: 'clamp(1.75rem, 4.4vw, 3.6rem)',
-              textWrap: 'balance',
-            }}
-          >
-            {stem}
-          </h1>
+            <button
+              type="button"
+              onClick={handleToggleFullscreen}
+              aria-label={isFullscreen ? 'Thoát toàn màn hình' : 'Toàn màn hình'}
+              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg bg-black/40 text-white transition-colors hover:bg-black/65"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-4 w-4" />
+              ) : (
+                <Maximize2 className="h-4 w-4" />
+              )}
+            </button>
 
-          {/* Tactile Letter / Word Tiles if question contains slash-separated clues */}
-          {tiles.length > 0 && (
-            <div className="mt-8 flex flex-wrap items-center justify-center gap-2.5 sm:gap-3.5">
-              {tiles.map((tile, idx) => (
-                <span
-                  key={`${tile}-${idx}`}
-                  className="inline-flex min-h-[52px] min-w-[52px] items-center justify-center rounded-xl border border-[#E0A93E]/70 bg-[#0D1F1A]/85 px-4 py-2 font-display text-2xl font-bold text-[#F5D07E] shadow-md sm:min-h-[68px] sm:min-w-[68px] sm:px-5 sm:text-4xl"
-                >
-                  {tile}
+            <button
+              type="button"
+              onClick={handleExit}
+              aria-label="Thoát Live Game"
+              className="flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg bg-black/40 text-white transition-colors hover:bg-[#B42318]"
+            >
+              <X className="h-4 w-4" />
+            </button>
+          </div>
+        </header>
+
+        {/* TikTok Connection Strip (only shown when TikTok LIVE mode is enabled) */}
+        {settings.tiktokEnabled && (
+          <div className="relative z-10 px-4 text-center text-xs text-white/80">
+            <span>
+              {tiktokState === 'connected'
+                ? `Đang nhận bình luận @${settings.tiktokUsername}`
+                : tiktokMsg || `TikTok @${settings.tiktokUsername}`}
+            </span>
+          </div>
+        )}
+
+        {/* Main Question Stage — kept in upper safe area in 9:16 vertical mode */}
+        <main
+          className={`relative z-10 mx-auto flex w-full flex-1 flex-col items-center text-center ${
+            isVertical
+              ? 'justify-start px-5 pt-6 pb-[26%]'
+              : 'max-w-5xl justify-center px-4 py-6 sm:px-8'
+          }`}
+        >
+          {/* Compact Top Leaderboard */}
+          {topLeaderboard.length > 0 && (
+            <div
+              className={`mb-5 w-full rounded-xl border border-white/15 bg-black/40 px-4 py-2.5 text-left backdrop-blur-xs ${
+                isVertical ? 'max-w-full' : 'max-w-xl'
+              }`}
+            >
+              <div className="flex items-center justify-between text-xs text-[#F5D07E]">
+                <span className="inline-flex items-center gap-1.5 font-semibold">
+                  <Trophy className="h-3.5 w-3.5" />
+                  Bảng xếp hạng
                 </span>
+                <span className="text-white/60 tabular-nums">
+                  {leaderboard.length} người ghi điểm
+                </span>
+              </div>
+              <div className="mt-1.5 flex flex-wrap gap-x-4 gap-y-1 text-xs text-white/90 tabular-nums">
+                {topLeaderboard.map((entry, idx) => (
+                  <span key={entry.uniqueId} className="truncate max-w-[180px]">
+                    <strong className="text-[#F5D07E]">{idx + 1}.</strong>{' '}
+                    {entry.nickname} ({entry.score})
+                  </span>
+                ))}
+              </div>
+            </div>
+          )}
+
+          <div key={currentQuestion.id} className="w-full animate-stage-in">
+            {/* Lead-in prompt: calm cool mint-silver so eyes snap straight to the clue */}
+            {leadIn && (
+              <p
+                className="mx-auto max-w-4xl font-sans font-medium leading-snug tracking-normal text-[#C8E0D7] drop-shadow-sm"
+                style={{
+                  fontSize: isVertical
+                    ? 'clamp(1rem, 2.1vh, 1.25rem)'
+                    : 'clamp(1.15rem, 2.3vw, 1.85rem)',
+                  textWrap: 'balance',
+                }}
+              >
+                {leadIn}
+              </p>
+            )}
+
+            {/* Main text clue: bold warm gold when paired with lead-in */}
+            {clueText && (
+              <h1
+                className={`mx-auto max-w-4xl font-display font-bold leading-[1.22] tracking-tight drop-shadow-sm ${
+                  leadIn ? 'mt-3 text-[#FFE082]' : 'text-white'
+                }`}
+                style={{
+                  fontSize: isVertical
+                    ? 'clamp(1.5rem, 3.3vh, 2.15rem)'
+                    : 'clamp(1.85rem, 4.4vw, 3.6rem)',
+                  textWrap: 'balance',
+                }}
+              >
+                {clueText.split(/(\.{2,}|_{2,})/g).map((part, idx) =>
+                  /^(\.{2,}|_{2,})$/.test(part) ? (
+                    <span
+                      key={idx}
+                      className="mx-1.5 inline-block min-w-[3.2ch] border-b-[4px] border-white/85 align-baseline text-transparent select-none"
+                    >
+                      ____
+                    </span>
+                  ) : (
+                    <span key={idx}>{part}</span>
+                  )
+                )}
+              </h1>
+            )}
+
+            {/* Tactile Letter / Word Tiles */}
+            {tiles.length > 0 && (
+              <div
+                className={`mt-6 flex flex-wrap items-center justify-center ${
+                  isVertical ? 'gap-2' : 'gap-2.5 sm:gap-3.5'
+                }`}
+              >
+                {tiles.map((tile, idx) => (
+                  <span
+                    key={`${tile}-${idx}`}
+                    className={`inline-flex items-center justify-center rounded-xl border border-[#F5C451]/80 bg-[#0D1F1A]/88 font-display font-bold text-[#FFE082] shadow-lg ${
+                      isVertical
+                        ? 'min-h-[44px] min-w-[44px] px-3 py-1.5 text-xl'
+                        : 'min-h-[54px] min-w-[54px] px-4 py-2 text-2xl sm:min-h-[70px] sm:min-w-[70px] sm:px-5 sm:text-4xl'
+                    }`}
+                  >
+                    {tile}
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Manual Answer Input (always usable for host or solo play) */}
+          <form
+            onSubmit={handleAnswerSubmit}
+            className={`mt-7 flex w-full gap-2.5 ${
+              isVertical ? 'flex-col' : 'max-w-2xl flex-col sm:flex-row'
+            }`}
+          >
+            <input
+              ref={inputRef}
+              type="text"
+              value={userInput}
+              disabled={phase !== 'PLAYING'}
+              onChange={(e) => setUserInput(e.target.value)}
+              placeholder={
+                settings.tiktokEnabled
+                  ? 'Bình luận trên TikTok hoặc nhập tại đây...'
+                  : 'Nhập câu trả lời của bạn...'
+              }
+              autoComplete="off"
+              className={`min-h-[50px] flex-1 rounded-xl border border-white/25 bg-black/50 px-4 py-2.5 font-medium text-white placeholder:text-white/55 backdrop-blur-sm focus:border-[#E0A93E] focus:outline-none focus:ring-2 focus:ring-[#E0A93E]/40 ${
+                isVertical ? 'text-base' : 'text-lg sm:min-h-[56px] sm:text-xl'
+              }`}
+            />
+            <button
+              type="submit"
+              disabled={phase !== 'PLAYING' || !userInput.trim()}
+              className={`min-h-[50px] cursor-pointer rounded-xl bg-[#E0A93E] px-6 py-2.5 font-bold text-[#14201C] transition-colors hover:bg-[#ECC05E] disabled:cursor-not-allowed disabled:opacity-50 whitespace-nowrap ${
+                isVertical ? 'text-sm' : 'text-base sm:min-h-[56px] sm:text-lg'
+              }`}
+            >
+              Trả lời
+            </button>
+          </form>
+
+          {/* Latest incoming TikTok comments preview */}
+          {settings.tiktokEnabled && recentComments.length > 0 && (
+            <div className="mt-4 w-full max-w-md space-y-1 text-left text-xs text-white/75">
+              {recentComments.map((c) => (
+                <p key={c.id} className="truncate rounded-md bg-black/35 px-3 py-1">
+                  <strong className="text-[#FFE082]">{c.nickname}:</strong>{' '}
+                  {c.comment}
+                </p>
               ))}
             </div>
           )}
-        </div>
 
-        {/* Answer Input Area */}
-        <form
-          onSubmit={handleAnswerSubmit}
-          className="mt-10 flex w-full max-w-2xl flex-col gap-3 sm:flex-row"
-        >
-          <input
-            ref={inputRef}
-            type="text"
-            value={userInput}
-            disabled={phase !== 'PLAYING'}
-            onChange={(e) => setUserInput(e.target.value)}
-            placeholder="Nhập câu trả lời của bạn..."
-            autoComplete="off"
-            className="min-h-[56px] flex-1 rounded-xl border border-white/25 bg-black/50 px-5 py-3 text-lg font-medium text-white placeholder:text-white/55 backdrop-blur-sm focus:border-[#E0A93E] focus:outline-none focus:ring-2 focus:ring-[#E0A93E]/40 sm:text-xl"
-          />
-          <button
-            type="submit"
-            disabled={phase !== 'PLAYING' || !userInput.trim()}
-            className="min-h-[56px] cursor-pointer rounded-xl bg-[#E0A93E] px-7 py-3 text-base font-bold text-[#14201C] transition-colors hover:bg-[#ECC05E] disabled:cursor-not-allowed disabled:opacity-50 sm:text-lg whitespace-nowrap"
-          >
-            Trả lời
-          </button>
-        </form>
-
-        {/* Host Action Bar */}
-        <div className="mt-5 flex flex-wrap items-center justify-center gap-4 text-sm text-white/80">
-          <button
-            type="button"
-            disabled={phase !== 'PLAYING'}
-            onClick={() => resolveQuestion('skipped', '')}
-            className="inline-flex cursor-pointer items-center gap-1.5 underline underline-offset-4 transition-colors hover:text-white disabled:opacity-40"
-          >
-            <SkipForward className="h-4 w-4" />
-            <span>Hiện đáp án & chuyển câu</span>
-          </button>
-        </div>
+          {/* Host Action Bar */}
+          <div className="mt-4 flex flex-wrap items-center justify-center gap-4 text-xs text-white/80 sm:text-sm">
+            <button
+              type="button"
+              disabled={phase !== 'PLAYING'}
+              onClick={() => resolveQuestion('skipped', '')}
+              className="inline-flex cursor-pointer items-center gap-1.5 underline underline-offset-4 transition-colors hover:text-white disabled:opacity-40"
+            >
+              <SkipForward className="h-4 w-4" />
+              <span>Hiện đáp án & chuyển câu</span>
+            </button>
+          </div>
+        </main>
 
         {/* Feedback Overlay on Answer / Timeout */}
         {phase === 'FEEDBACK' && lastOutcome && (
-          <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]">
-            <div className="w-full max-w-lg animate-feedback-pop rounded-2xl border border-white/20 bg-[#10241E]/95 p-7 text-center shadow-2xl">
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]">
+            <div className="w-full max-w-md animate-feedback-pop rounded-2xl border border-white/20 bg-[#10241E]/95 p-6 text-center shadow-2xl">
               {lastOutcome === 'correct' ? (
-                <CheckCircle2 className="mx-auto h-14 w-14 text-[#4ADE80]" />
+                <CheckCircle2 className="mx-auto h-12 w-12 text-[#4ADE80]" />
               ) : lastOutcome === 'timeout' ? (
-                <Clock className="mx-auto h-14 w-14 text-[#FCD34D]" />
+                <Clock className="mx-auto h-12 w-12 text-[#FCD34D]" />
               ) : (
-                <XCircle className="mx-auto h-14 w-14 text-[#F87171]" />
+                <XCircle className="mx-auto h-12 w-12 text-[#F87171]" />
               )}
 
-              <h2 className="mt-4 font-display text-3xl font-bold text-white">
+              <h2 className="mt-3 font-display text-2xl font-bold text-white sm:text-3xl">
                 {lastOutcome === 'correct'
-                  ? 'Chính xác!'
+                  ? lastWinner
+                    ? `${lastWinner.nickname} trả lời đúng!`
+                    : 'Chính xác!'
                   : lastOutcome === 'timeout'
                   ? 'Hết thời gian!'
                   : lastOutcome === 'skipped'
@@ -520,15 +850,21 @@ export function LiveGameView({
                   : 'Chưa chính xác!'}
               </h2>
 
+              {lastWinner && lastOutcome === 'correct' && (
+                <p className="mt-1 text-xs text-[#C8E0D7]">
+                  @{lastWinner.uniqueId} · +1 điểm
+                </p>
+              )}
+
               {lastSubmitted && lastOutcome === 'wrong' && (
                 <p className="mt-2 text-sm text-white/70">
                   Bạn trả lời: <span className="text-white">{lastSubmitted}</span>
                 </p>
               )}
 
-              <div className="mt-5 rounded-xl bg-black/35 px-4 py-4">
+              <div className="mt-4 rounded-xl bg-black/35 px-4 py-3.5">
                 <p className="text-xs text-white/65">Đáp án chấp nhận</p>
-                <p className="mt-1 font-display text-2xl font-bold text-[#F5D07E] sm:text-3xl">
+                <p className="mt-1 font-display text-2xl font-bold text-[#FFE082]">
                   {currentQuestion.answers.join(' | ')}
                 </p>
               </div>
@@ -536,7 +872,7 @@ export function LiveGameView({
               <button
                 type="button"
                 onClick={moveToNextOrFinish}
-                className="mt-6 cursor-pointer rounded-lg bg-white/15 px-5 py-2.5 text-sm font-semibold text-white transition-colors hover:bg-white/25"
+                className="mt-5 cursor-pointer rounded-lg bg-white/15 px-5 py-2 text-sm font-semibold text-white transition-colors hover:bg-white/25"
               >
                 {currentIndex + 1 >= questions.length
                   ? 'Xem tổng kết ngay'
@@ -548,12 +884,12 @@ export function LiveGameView({
 
         {/* Pause Overlay */}
         {phase === 'PAUSED' && (
-          <div className="fixed inset-0 z-20 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
-            <div className="w-full max-w-sm rounded-2xl border border-white/20 bg-[#10241E] p-7 text-center">
+          <div className="absolute inset-0 z-20 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs">
+            <div className="w-full max-w-xs rounded-2xl border border-white/20 bg-[#10241E] p-6 text-center">
               <h2 className="font-display text-2xl font-bold text-white">
                 Đang tạm dừng
               </h2>
-              <div className="mt-6 flex justify-center gap-3">
+              <div className="mt-5 flex justify-center gap-3">
                 <button
                   type="button"
                   onClick={() => setPhase('PLAYING')}
@@ -573,7 +909,7 @@ export function LiveGameView({
             </div>
           </div>
         )}
-      </main>
+      </div>
     </div>
   );
 }

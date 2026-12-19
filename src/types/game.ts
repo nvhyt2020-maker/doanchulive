@@ -39,6 +39,8 @@ export interface GameTopicSelection {
   count: number;
 }
 
+export type StageLayoutMode = 'landscape' | 'vertical';
+
 export interface GameSettings {
   secondsPerQuestion: number;
   topicSelections: GameTopicSelection[];
@@ -48,6 +50,10 @@ export interface GameSettings {
   wrongSoundUrl: string;
   ignoreDiacritics: boolean;
   autoAdvanceDelaySec: number;
+  layoutMode: StageLayoutMode;
+  tiktokEnabled: boolean;
+  tiktokBridgeUrl: string;
+  tiktokUsername: string;
 }
 
 export interface LiveQuestion extends Question {
@@ -64,6 +70,31 @@ export interface AnswerRecord {
   correctAnswers: string[];
   outcome: AnswerOutcome;
   timeUsedSec: number;
+  winnerNickname?: string;
+  winnerUniqueId?: string;
+}
+
+export interface TikTokComment {
+  id: string;
+  uniqueId: string;
+  nickname: string;
+  avatar?: string;
+  comment: string;
+  timestamp: number;
+}
+
+export type TikTokConnectionState =
+  | 'disconnected'
+  | 'connecting'
+  | 'connected'
+  | 'error';
+
+export interface LeaderboardEntry {
+  uniqueId: string;
+  nickname: string;
+  avatar?: string;
+  score: number;
+  lastCorrectAt: number;
 }
 
 export interface SyncStatus {

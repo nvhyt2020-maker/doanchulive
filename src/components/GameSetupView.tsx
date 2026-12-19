@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { Play, Square, Volume2 } from 'lucide-react';
+import { Play, Radio, Smartphone, Monitor, Square, Volume2 } from 'lucide-react';
 import { DEFAULT_BACKGROUNDS } from '../config/defaults';
 import {
   loadSavedGameSettings,
@@ -10,10 +10,15 @@ import type {
   GameTopicSelection,
   LiveQuestion,
   Question,
+  StageLayoutMode,
   Topic,
 } from '../types/game';
 import { gameAudio } from '../utils/audio';
-import { isSafeMediaUrl, shuffleArray } from '../utils/normalize';
+import {
+  isSafeMediaUrl,
+  isSafeWebSocketUrl,
+  shuffleArray,
+} from '../utils/normalize';
 
 interface GameSetupViewProps {
   topics: Topic[];
@@ -83,6 +88,18 @@ export function GameSetupView({
   const [autoAdvanceDelaySec, setAutoAdvanceDelaySec] = useState<number>(
     saved?.autoAdvanceDelaySec ?? 2.5
   );
+  const [layoutMode, setLayoutMode] = useState<StageLayoutMode>(
+    saved?.layoutMode ?? 'landscape'
+  );
+  const [tiktokEnabled, setTiktokEnabled] = useState<boolean>(
+    saved?.tiktokEnabled ?? false
+  );
+  const [tiktokBridgeUrl, setTiktokBridgeUrl] = useState<string>(
+    saved?.tiktokBridgeUrl || 'ws://localhost:8080'
+  );
+  const [tiktokUsername, setTiktokUsername] = useState<string>(
+    saved?.tiktokUsername || ''
+  );
   const [previewingAudio, setPreviewingAudio] = useState<'bg' | 'correct' | 'wrong' | null>(
     null
   );
@@ -127,6 +144,10 @@ export function GameSetupView({
       wrongSoundUrl: wrongSoundUrl.trim(),
       ignoreDiacritics,
       autoAdvanceDelaySec,
+      layoutMode,
+      tiktokEnabled,
+      tiktokBridgeUrl: tiktokBridgeUrl.trim(),
+      tiktokUsername: tiktokUsername.trim().replace(/^@+/, ''),
     }),
     [
       secondsPerQuestion,
@@ -137,6 +158,10 @@ export function GameSetupView({
       wrongSoundUrl,
       ignoreDiacritics,
       autoAdvanceDelaySec,
+      layoutMode,
+      tiktokEnabled,
+      tiktokBridgeUrl,
+      tiktokUsername,
     ]
   );
 
@@ -210,6 +235,17 @@ export function GameSetupView({
     if (pool.length === 0) {
       setErrorMsg('Hãy chọn ít nhất 1 chủ đề và số câu hỏi lớn hơn 0 để bắt đầu.');
       return;
+    }
+
+    if (tiktokEnabled) {
+      if (!isSafeWebSocketUrl(tiktokBridgeUrl)) {
+        setErrorMsg('Link cầu nối TikTok cần bắt đầu bằng ws:// hoặc wss://');
+        return;
+      }
+      if (!tiktokUsername.trim().replace(/^@+/, '')) {
+        setErrorMsg('Vui lòng nhập username kênh TikTok đang phát live.');
+        return;
+      }
     }
 
     // Build active background image pool (custom safe URLs if provided, else default 5)
@@ -557,6 +593,92 @@ export function GameSetupView({
           </button>
         </div>
       </div>
+
+      {/* Simple TikTok LIVE & 9:16 Vertical Mode Section */}
+      <section className="mt-8 rounded-2xl border border-[#E2E6E3] bg-white p-6">
+        <div className="flex flex-col gap-4 md:flex-row md:items-center md:justify-between">
+          <div>
+            <h2 className="flex items-center gap-2 font-display text-xl font-bold text-[#16211E]">
+              <Radio className="h-5 w-5 text-[#0F5C47]" />
+              <span>Bố cục hiển thị & TikTok LIVE</span>
+            </h2>
+            <p className="mt-1 text-sm text-[#55635F]">
+              Chọn khung dọc 9:16 để phần bình luận TikTok không che chữ, hoặc kết nối cầu nối đọc comment tự động.
+            </p>
+          </div>
+
+          <div className="inline-flex rounded-lg bg-[#EAECE9] p-1 shrink-0">
+            <button
+              type="button"
+              onClick={() => setLayoutMode('landscape')}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                layoutMode === 'landscape'
+                  ? 'bg-white text-[#16211E] shadow-xs'
+                  : 'text-[#55635F] hover:text-[#16211E]'
+              }`}
+            >
+              <Monitor className="h-3.5 w-3.5" />
+              <span>Ngang</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setLayoutMode('vertical')}
+              className={`inline-flex cursor-pointer items-center gap-1.5 rounded-md px-3.5 py-2 text-xs font-semibold transition-colors whitespace-nowrap ${
+                layoutMode === 'vertical'
+                  ? 'bg-white text-[#16211E] shadow-xs'
+                  : 'text-[#55635F] hover:text-[#16211E]'
+              }`}
+            >
+              <Smartphone className="h-3.5 w-3.5" />
+              <span>Dọc 9:16</span>
+            </button>
+          </div>
+        </div>
+
+        <div className="mt-5 border-t border-[#EEF0EE] pt-5">
+          <label className="flex cursor-pointer items-center gap-2.5 text-sm font-medium text-[#16211E]">
+            <input
+              type="checkbox"
+              checked={tiktokEnabled}
+              onChange={(e) => setTiktokEnabled(e.target.checked)}
+              className="h-4 w-4 rounded accent-[#0F5C47]"
+            />
+            <span>Tự động chấm điểm từ bình luận TikTok LIVE (tùy chọn)</span>
+          </label>
+
+          {tiktokEnabled && (
+            <div className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
+              <div>
+                <label className="block text-xs font-medium text-[#55635F]">
+                  Link cầu nối WebSocket (tiktok-bridge)
+                </label>
+                <input
+                  type="text"
+                  value={tiktokBridgeUrl}
+                  onChange={(e) => setTiktokBridgeUrl(e.target.value)}
+                  placeholder="ws://localhost:8080 hoặc wss://ten-app.onrender.com"
+                  className="mt-1.5 w-full rounded-lg border border-[#D4DAD6] px-3 py-2 text-sm text-[#16211E] placeholder:text-[#8C9894] focus:border-[#0F5C47] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-xs font-medium text-[#55635F]">
+                  Username kênh TikTok đang live
+                </label>
+                <input
+                  type="text"
+                  value={tiktokUsername}
+                  onChange={(e) => setTiktokUsername(e.target.value)}
+                  placeholder="Ví dụ: kenh_doan_chu (không cần @)"
+                  className="mt-1.5 w-full rounded-lg border border-[#D4DAD6] px-3 py-2 text-sm text-[#16211E] placeholder:text-[#8C9894] focus:border-[#0F5C47] focus:outline-none"
+                />
+              </div>
+              <p className="text-xs leading-relaxed text-[#55635F] md:col-span-2">
+                Cách chạy nhanh nhất: mở thư mục <code className="rounded bg-[#F0F2EF] px-1.5 py-0.5 font-mono text-[11px] text-[#16211E]">tiktok-bridge</code> rồi chạy <code className="rounded bg-[#F0F2EF] px-1.5 py-0.5 font-mono text-[11px] text-[#16211E]">npm install && npm start</code> (hoặc đẩy lên Render / Railway theo hướng dẫn trong <code className="rounded bg-[#F0F2EF] px-1.5 py-0.5 font-mono text-[11px] text-[#16211E]">tiktok-bridge/README.md</code>).
+              </p>
+            </div>
+          )}
+        </div>
+      </section>
     </main>
   );
 }

@@ -1,0 +1,9 @@
+services:
+  - type: web
+    name: doan-chu-tiktok-bridge
+    env: node
+    plan: free
+    rootDir: tiktok-bridge
+    buildCommand: npm install
+    startCommand: npm start
+    healthCheckPath: /
