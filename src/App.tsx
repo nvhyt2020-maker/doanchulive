@@ -168,7 +168,7 @@ export default function App() {
       <footer className="border-t border-[#E2E6E3] bg-white py-6">
         <div className="mx-auto flex max-w-6xl flex-col items-center justify-between gap-2 px-4 text-xs text-[#55635F] sm:flex-row sm:px-6 lg:px-8">
           <span>Đoán Chữ Studio · Dành cho lớp học, sự kiện & gia đình</span>
-          <span>Sẵn sàng triển khai GitHub & Vercel</span>
+          <span>Liên hệ tác giả: 0988.948.882</span>
         </div>
       </footer>
     </div>
