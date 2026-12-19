@@ -37,6 +37,7 @@ const COLLECTIONS = {
 };
 
 const ADMIN_DOC_ID = 'admin';
+const BANK_META_DOC_ID = 'bank_meta';
 
 function readLocal<T>(key: string, fallback: T): T {
   try {
@@ -89,9 +90,10 @@ export interface LoadedBank {
 export async function loadBank(): Promise<LoadedBank> {
   try {
     const db = getFirebaseDb();
-    const [topicsSnap, questionsSnap] = await Promise.all([
+    const [topicsSnap, questionsSnap, metaSnap] = await Promise.all([
       getDocs(collection(db, COLLECTIONS.topics)),
       getDocs(collection(db, COLLECTIONS.questions)),
+      getDoc(doc(db, COLLECTIONS.settings, BANK_META_DOC_ID)),
     ]);
 
     let topics: Topic[] = topicsSnap.docs
@@ -104,23 +106,29 @@ export async function loadBank(): Promise<LoadedBank> {
       .filter((q) => q && q.id && q.text)
       .sort((a, b) => a.createdAt - b.createdAt);
 
-    // Seed initial defaults on brand-new empty Firebase database
-    if (topics.length === 0) {
+    const alreadySeeded = metaSnap.exists();
+
+    // Seed initial defaults ONLY on a brand-new database that has never been initialized
+    if (!alreadySeeded && topics.length === 0 && questions.length === 0) {
       topics = DEFAULT_TOPICS;
+      questions = STARTER_QUESTIONS;
       const batch = writeBatch(db);
       for (const t of topics) {
         batch.set(doc(db, COLLECTIONS.topics, t.id), t);
       }
-      await batch.commit();
-    }
-
-    if (questions.length === 0) {
-      questions = STARTER_QUESTIONS;
-      const batch = writeBatch(db);
       for (const q of questions) {
         batch.set(doc(db, COLLECTIONS.questions, q.id), q);
       }
+      batch.set(doc(db, COLLECTIONS.settings, BANK_META_DOC_ID), {
+        seeded: true,
+        updatedAt: Date.now(),
+      });
       await batch.commit();
+    } else if (!alreadySeeded && (topics.length > 0 || questions.length > 0)) {
+      await setDoc(doc(db, COLLECTIONS.settings, BANK_META_DOC_ID), {
+        seeded: true,
+        updatedAt: Date.now(),
+      });
     }
 
     writeLocal(STORAGE_KEYS.topics, topics);
@@ -142,7 +150,7 @@ export async function loadBank(): Promise<LoadedBank> {
       STARTER_QUESTIONS
     );
     return {
-      topics: localTopics.length > 0 ? localTopics : DEFAULT_TOPICS,
+      topics: localTopics,
       questions: localQuestions,
       status: {
         mode: 'local-fallback',
@@ -173,15 +181,48 @@ export async function saveTopic(
 }
 
 export async function removeTopic(topicId: string): Promise<SyncStatus> {
-  const existing = readLocal<Topic[]>(STORAGE_KEYS.topics, DEFAULT_TOPICS);
+  return removeTopicWithQuestions(topicId, []);
+}
+
+export async function removeTopicWithQuestions(
+  topicId: string,
+  questionIds: string[]
+): Promise<SyncStatus> {
+  const existingTopics = readLocal<Topic[]>(STORAGE_KEYS.topics, DEFAULT_TOPICS);
   writeLocal(
     STORAGE_KEYS.topics,
-    existing.filter((t) => t.id !== topicId)
+    existingTopics.filter((t) => t.id !== topicId)
   );
+
+  if (questionIds.length > 0) {
+    const idSet = new Set(questionIds);
+    const existingQuestions = readLocal<Question[]>(
+      STORAGE_KEYS.questions,
+      STARTER_QUESTIONS
+    );
+    writeLocal(
+      STORAGE_KEYS.questions,
+      existingQuestions.filter((q) => q.topicId !== topicId && !idSet.has(q.id))
+    );
+  }
 
   try {
     const db = getFirebaseDb();
+    const CHUNK_SIZE = 400;
+
+    // Delete topic document first
     await deleteDoc(doc(db, COLLECTIONS.topics, topicId));
+
+    // Delete associated questions in batches
+    for (let i = 0; i < questionIds.length; i += CHUNK_SIZE) {
+      const slice = questionIds.slice(i, i + CHUNK_SIZE);
+      const batch = writeBatch(db);
+      for (const qId of slice) {
+        batch.delete(doc(db, COLLECTIONS.questions, qId));
+      }
+      await batch.commit();
+    }
+
     return { mode: 'firebase', lastSyncedAt: Date.now() };
   } catch (err) {
     const info = describeFirebaseError(err);

@@ -17,7 +17,7 @@ import {
   createQuestionId,
   createTopicFromName,
   removeQuestion,
-  removeTopic,
+  removeTopicWithQuestions,
   saveSingleQuestion,
   saveTopic,
   syncLocalToFirebase,
@@ -58,6 +58,8 @@ export function AdminDashboard({
 
   // Topics state
   const [newTopicName, setNewTopicName] = useState('');
+  const [confirmDeleteTopicId, setConfirmDeleteTopicId] = useState<string | null>(null);
+  const [deletingTopicId, setDeletingTopicId] = useState<string | null>(null);
 
   // Question import state
   const fileInputRef = useRef<HTMLInputElement | null>(null);
@@ -137,22 +139,46 @@ export function AdminDashboard({
     );
   };
 
-  const handleDeleteTopic = async (topic: Topic) => {
+  const handleRequestDeleteTopic = (topic: Topic) => {
     const count = countByTopic.get(topic.id) || 0;
     if (count > 0) {
-      showNotice(
-        'error',
-        `Không thể xóa "${topic.name}" vì còn ${count} câu hỏi đang thuộc chủ đề này.`
-      );
+      setConfirmDeleteTopicId(topic.id);
       return;
     }
-    const status = await removeTopic(topic.id);
-    onDataChange(
-      topics.filter((t) => t.id !== topic.id),
-      questions,
-      status
-    );
-    showNotice('success', `Đã xóa chủ đề "${topic.name}".`);
+    void handleConfirmDeleteTopic(topic);
+  };
+
+  const handleConfirmDeleteTopic = async (topic: Topic) => {
+    setDeletingTopicId(topic.id);
+    setConfirmDeleteTopicId(null);
+    try {
+      const relatedIds = questions
+        .filter((q) => q.topicId === topic.id)
+        .map((q) => q.id);
+      const status = await removeTopicWithQuestions(topic.id, relatedIds);
+      const nextTopics = topics.filter((t) => t.id !== topic.id);
+      const nextQuestions =
+        relatedIds.length > 0
+          ? questions.filter((q) => q.topicId !== topic.id)
+          : questions;
+
+      if (filterTopicId === topic.id) {
+        setFilterTopicId('all');
+      }
+      if (manualTopicId === topic.id) {
+        setManualTopicId(nextTopics[0]?.id || '');
+      }
+
+      onDataChange(nextTopics, nextQuestions, status);
+      showNotice(
+        'success',
+        relatedIds.length > 0
+          ? `Đã xóa chủ đề "${topic.name}" cùng ${relatedIds.length} câu hỏi.`
+          : `Đã xóa chủ đề "${topic.name}".`
+      );
+    } finally {
+      setDeletingTopicId(null);
+    }
   };
 
   // --- Word Import handlers ---
@@ -751,43 +777,73 @@ Chủ đề: Ca dao tục ngữ
           </form>
 
           <div className="mt-6 divide-y divide-[#EEF0EE] border-t border-[#E2E6E3]">
-            {topics.map((topic) => {
-              const count = countByTopic.get(topic.id) || 0;
-              return (
-                <div
-                  key={topic.id}
-                  className="flex flex-col gap-3 py-4 sm:flex-row sm:items-center sm:justify-between"
-                >
-                  <label className="flex cursor-pointer items-center gap-3">
-                    <input
-                      type="checkbox"
-                      checked={topic.defaultSelected}
-                      onChange={() => handleToggleDefaultTopic(topic)}
-                      className="h-4 w-4 rounded border-[#D4DAD6] accent-[#0F5C47]"
-                    />
-                    <span className="font-medium text-[#16211E]">
-                      {topic.name}
-                    </span>
-                    <span className="text-xs text-[#55635F] tabular-nums">
-                      · {count} câu hỏi
-                    </span>
-                    {topic.defaultSelected && (
-                      <span className="text-xs text-[#0F5C47]">
-                        · Mặc định chọn
-                      </span>
-                    )}
-                  </label>
-                  <button
-                    type="button"
-                    onClick={() => handleDeleteTopic(topic)}
-                    className="inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-[#7B8884] transition-colors hover:bg-[#FEF3F2] hover:text-[#B42318]"
-                  >
-                    <Trash2 className="h-3.5 w-3.5" />
-                    <span>Xóa</span>
-                  </button>
-                </div>
-              );
-            })}
+            {topics.length === 0 ? (
+              <p className="py-8 text-center text-sm text-[#55635F]">
+                Chưa có chủ đề nào. Hãy thêm chủ đề mới ở ô phía trên.
+              </p>
+            ) : (
+              topics.map((topic) => {
+                const count = countByTopic.get(topic.id) || 0;
+                const isConfirming = confirmDeleteTopicId === topic.id;
+                const isDeleting = deletingTopicId === topic.id;
+
+                return (
+                  <div key={topic.id} className="py-4">
+                    <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+                      <label className="flex cursor-pointer items-center gap-3">
+                        <input
+                          type="checkbox"
+                          checked={topic.defaultSelected}
+                          onChange={() => handleToggleDefaultTopic(topic)}
+                          className="h-4 w-4 rounded border-[#D4DAD6] accent-[#0F5C47]"
+                        />
+                        <span className="font-medium text-[#16211E]">
+                          {topic.name}
+                        </span>
+                        <span className="text-xs text-[#55635F] tabular-nums">
+                          · {count} câu hỏi
+                        </span>
+                        {topic.defaultSelected && (
+                          <span className="text-xs text-[#0F5C47]">
+                            · Mặc định chọn
+                          </span>
+                        )}
+                      </label>
+
+                      {!isConfirming ? (
+                        <button
+                          type="button"
+                          disabled={isDeleting}
+                          onClick={() => handleRequestDeleteTopic(topic)}
+                          className="inline-flex w-fit cursor-pointer items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium text-[#7B8884] transition-colors hover:bg-[#FEF3F2] hover:text-[#B42318] disabled:opacity-50"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                          <span>{isDeleting ? 'Đang xóa...' : 'Xóa'}</span>
+                        </button>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            disabled={isDeleting}
+                            onClick={() => void handleConfirmDeleteTopic(topic)}
+                            className="cursor-pointer rounded-lg bg-[#B42318] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#912018] disabled:opacity-50 whitespace-nowrap"
+                          >
+                            Xóa chủ đề & {count} câu
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteTopicId(null)}
+                            className="cursor-pointer rounded-lg border border-[#D4DAD6] bg-white px-3 py-1.5 text-xs font-medium text-[#16211E] hover:bg-[#F6F7F5] whitespace-nowrap"
+                          >
+                            Hủy
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                );
+              })
+            )}
           </div>
         </section>
       )}
