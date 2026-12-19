@@ -102,37 +102,40 @@ export interface ParsedQuestionDisplay {
 /**
  * Splits a question into:
  * - leadIn: introductory instruction ("Ghép từ...", "Điền từ còn thiếu vào câu tục ngữ sau:")
- * - tiles: slash-separated letter/word hints (e.g. "M/A/I/M/A/I" or "Ăn/Bát/Cháo/Đá")
+ * - tiles: slash-separated letter/word hints (supports "/", "\", "／", "＼", e.g. "M/A/I/M/A/I" or "Á\C\U\N\N\H\B\Ố")
  * - clueText: text clue after a colon when no slash tiles are present
  */
 export function splitQuestionHintTiles(text: string): ParsedQuestionDisplay {
   const trimmed = text.trim();
+  const sepClass = '[/\\\\／＼]';
+  const nonSep = '[^\\s/\\\\／＼]';
+  const tileSeq = `${nonSep}+(?:\\s*${sepClass}\\s*${nonSep}+){2,}`;
 
-  // Case 1: Slash-separated tiles after ":" or "?"
+  // Case 1: Slash/backslash-separated tiles after ":" or "?"
   const tileAfterPunct = trimmed.match(
-    /^(.*?)([:\?])\s*([^\s/]+(?:\/[^\s/]+){2,})\s*$/
+    new RegExp(`^(.*?)([:?])\\s*(${tileSeq})\\s*$`)
   );
   if (tileAfterPunct) {
     return {
       leadIn: `${tileAfterPunct[1].trim()}${tileAfterPunct[2]}`,
       clueText: '',
       tiles: tileAfterPunct[3]
-        .split('/')
+        .split(new RegExp(sepClass))
         .map((t) => t.trim())
         .filter(Boolean),
     };
   }
 
-  // Case 2: Slash-separated tiles after whitespace
+  // Case 2: Slash/backslash-separated tiles after whitespace
   const tileAfterSpace = trimmed.match(
-    /^(.*?)\s+((?:[^\s/]+\/){2,}[^\s/]+)\s*$/
+    new RegExp(`^(.*?)\\s+(${tileSeq})\\s*$`)
   );
   if (tileAfterSpace) {
     return {
       leadIn: tileAfterSpace[1].trim(),
       clueText: '',
       tiles: tileAfterSpace[2]
-        .split('/')
+        .split(new RegExp(sepClass))
         .map((t) => t.trim())
         .filter(Boolean),
     };
