@@ -47,7 +47,7 @@ export function HomeView({
             className="mt-3 font-display text-4xl font-bold leading-[1.12] tracking-tight text-[#16211E] sm:text-5xl"
             style={{ textWrap: 'balance' }}
           >
-            Tạo và trình chiếu game đoán chữ trong vài phút
+            Tạo và trình chiếu game đoán chữ 
           </h1>
           <p className="mt-5 max-w-xl text-base leading-relaxed text-[#55635F]">
             Chọn chủ đề, số câu hỏi, tùy chỉnh hình nền và âm thanh riêng để mở màn hình Live Game toàn màn hình trên máy chiếu, máy tính hoặc điện thoại.
