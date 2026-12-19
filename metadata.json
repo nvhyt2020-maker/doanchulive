@@ -1,0 +1,6 @@
+{
+  "name": "Đoán Chữ Studio",
+  "description": "Ứng dụng tạo và trình chiếu game đoán chữ tiếng Việt trực tuyến, hỗ trợ nhập câu hỏi từ Word, tùy chỉnh âm thanh, hình nền và đồng bộ Firebase.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,25 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Đọc và ghi cho chủ đề trò chơi
+    match /topics/{topicId} {
+      allow read, write: if true;
+    }
+
+    // Đọc và ghi cho ngân hàng câu hỏi
+    match /questions/{questionId} {
+      allow read, write: if true;
+    }
+
+    // Lưu thông tin admin đã băm (SHA-256 + salt)
+    match /settings/{docId} {
+      allow read, write: if true;
+    }
+
+    // Từ chối các đường dẫn khác
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
