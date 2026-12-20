@@ -4,6 +4,7 @@ import { AdminLogin } from './components/AdminLogin';
 import { GameSetupView } from './components/GameSetupView';
 import { Header } from './components/Header';
 import { HomeView } from './components/HomeView';
+import { LiveErrorBoundary } from './components/LiveErrorBoundary';
 import { LiveGameView } from './components/LiveGameView';
 import { DEFAULT_BACKGROUNDS, DEFAULT_TOPICS, STARTER_QUESTIONS } from './config/defaults';
 import { initFirebaseAnalytics } from './config/firebase';
@@ -102,12 +103,14 @@ export default function App() {
 
   if (view === 'live' && activeSettings && liveQuestions.length > 0) {
     return (
-      <LiveGameView
-        questions={liveQuestions}
-        settings={activeSettings}
-        onReplay={handleReplay}
-        onExit={() => setView('setup')}
-      />
+      <LiveErrorBoundary onExit={() => setView('setup')}>
+        <LiveGameView
+          questions={liveQuestions}
+          settings={activeSettings}
+          onReplay={handleReplay}
+          onExit={() => setView('setup')}
+        />
+      </LiveErrorBoundary>
     );
   }
 

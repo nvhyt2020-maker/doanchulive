@@ -85,12 +85,23 @@ export function LiveGameView({
   const currentQuestion = questions[currentIndex];
   const isVertical = layoutMode === 'vertical';
 
+  const safeAnswers = useMemo(() => {
+    if (!currentQuestion) return [];
+    if (Array.isArray(currentQuestion.answers)) {
+      return currentQuestion.answers.map((a) => String(a ?? '').trim()).filter(Boolean);
+    }
+    const raw = String(currentQuestion.answers ?? '').trim();
+    return raw ? raw.split('|').map((a) => a.trim()).filter(Boolean) : [];
+  }, [currentQuestion]);
+
+  const safeQuestionText = String(currentQuestion?.text ?? '');
+
   const { leadIn, clueText, tiles } = useMemo(
     () =>
       currentQuestion
-        ? splitQuestionHintTiles(currentQuestion.text)
+        ? splitQuestionHintTiles(safeQuestionText)
         : { leadIn: '', clueText: '', tiles: [] },
-    [currentQuestion]
+    [currentQuestion, safeQuestionText]
   );
 
   // Refs to avoid stale closures inside WebSocket message callback
@@ -148,11 +159,14 @@ export function LiveGameView({
         if (phaseRef.current !== 'PLAYING') return;
         const activeQ = currentQuestionRef.current;
         if (!activeQ) return;
+        const activeAnswers = Array.isArray(activeQ.answers)
+          ? activeQ.answers
+          : [String(activeQ.answers ?? '')];
 
         if (
           isAnswerCorrect(
             incoming.comment,
-            activeQ.answers,
+            activeAnswers,
             settings.ignoreDiacritics
           )
         ) {
@@ -255,10 +269,10 @@ export function LiveGameView({
         ...prev,
         {
           questionId: currentQuestion.id,
-          questionText: currentQuestion.text,
-          topicName: currentQuestion.topicName,
+          questionText: safeQuestionText,
+          topicName: currentQuestion.topicName || '',
           userAnswer: submittedText,
-          correctAnswers: currentQuestion.answers,
+          correctAnswers: safeAnswers,
           outcome,
           timeUsedSec,
           winnerNickname: winner?.nickname,
@@ -281,6 +295,8 @@ export function LiveGameView({
     },
     [
       currentQuestion,
+      safeQuestionText,
+      safeAnswers,
       phase,
       timeLeft,
       settings.secondsPerQuestion,
@@ -323,7 +339,7 @@ export function LiveGameView({
 
     const correct = isAnswerCorrect(
       trimmed,
-      currentQuestion.answers,
+      safeAnswers,
       settings.ignoreDiacritics
     );
     resolveQuestion(correct ? 'correct' : 'wrong', trimmed);
@@ -500,20 +516,20 @@ export function LiveGameView({
   return (
     <div
       ref={containerRef}
-      className={`relative flex min-h-screen w-full items-center justify-center bg-[#060F0C] text-white ${
+      className={`relative flex min-h-[100dvh] w-full items-center justify-center bg-[#0F2A22] text-white ${
         isVertical ? 'p-0 sm:py-4' : ''
       }`}
     >
       {/* Inner Stage: Full width in landscape, crisp 9:16 frame in vertical TikTok mode */}
       <div
-        className={`relative flex flex-col overflow-hidden bg-[#0D1F1A] ${
+        className={`relative flex flex-col overflow-hidden bg-[#13352B] ${
           isVertical
-            ? 'h-screen w-full max-w-[460px] sm:h-[calc(100vh-2rem)] sm:aspect-[9/16] sm:rounded-2xl sm:border sm:border-white/15 sm:shadow-2xl'
-            : 'min-h-screen w-full'
+            ? 'min-h-[100dvh] w-full max-w-[460px] sm:min-h-0 sm:h-[calc(100dvh-2rem)] sm:aspect-[9/16] sm:rounded-2xl sm:border sm:border-white/20 sm:shadow-2xl'
+            : 'min-h-[100dvh] w-full'
         }`}
       >
         {/* Dynamic Random Background Image */}
-        {!imgFailed ? (
+        {!imgFailed && currentQuestion.backgroundImage ? (
           <img
             src={currentQuestion.backgroundImage}
             alt="Hình nền câu hỏi Live Game"
@@ -522,11 +538,11 @@ export function LiveGameView({
             className="absolute inset-0 h-full w-full object-cover"
           />
         ) : (
-          <div className="absolute inset-0 bg-gradient-to-br from-[#0F2F25] via-[#0D1F1A] to-[#081310]" />
+          <div className="absolute inset-0 bg-gradient-to-br from-[#174A3B] via-[#103027] to-[#0A201A]" />
         )}
 
-        {/* Measured contrast scrim for guaranteed WCAG legibility */}
-        <div className="absolute inset-0 bg-gradient-to-b from-black/75 via-black/58 to-black/82" />
+        {/* Balanced contrast scrim — keeps background vivid while preserving text legibility */}
+        <div className="absolute inset-0 bg-gradient-to-b from-black/50 via-black/30 to-black/58" />
 
         {/* Top Countdown Progress Line */}
         <div className="relative z-10 h-1.5 w-full bg-white/15">
@@ -655,12 +671,34 @@ export function LiveGameView({
 
         {/* TikTok Connection Strip (only shown when TikTok LIVE mode is enabled) */}
         {settings.tiktokEnabled && (
-          <div className="relative z-10 px-4 text-center text-xs text-white/80">
-            <span>
+          <div className="relative z-10 flex flex-wrap items-center justify-center gap-2 px-4 text-center text-xs">
+            <span
+              className={`rounded-md px-2.5 py-1 font-medium ${
+                tiktokState === 'connected'
+                  ? 'bg-[#0F5C47]/80 text-[#D7F5E9]'
+                  : tiktokState === 'error'
+                  ? 'bg-[#B42318]/85 text-white'
+                  : 'bg-black/45 text-[#FFE082]'
+              }`}
+            >
               {tiktokState === 'connected'
                 ? `Đang nhận bình luận @${settings.tiktokUsername}`
                 : tiktokMsg || `TikTok @${settings.tiktokUsername}`}
             </span>
+            {tiktokState === 'error' && (
+              <button
+                type="button"
+                onClick={() =>
+                  tiktokClientRef.current?.connect(
+                    settings.tiktokBridgeUrl,
+                    settings.tiktokUsername
+                  )
+                }
+                className="cursor-pointer rounded-md bg-white/15 px-2.5 py-1 font-semibold text-white hover:bg-white/25"
+              >
+                Thử nối lại
+              </button>
+            )}
           </div>
         )}
 
@@ -865,7 +903,7 @@ export function LiveGameView({
               <div className="mt-4 rounded-xl bg-black/35 px-4 py-3.5">
                 <p className="text-xs text-white/65">Đáp án chấp nhận</p>
                 <p className="mt-1 font-display text-2xl font-bold text-[#FFE082]">
-                  {currentQuestion.answers.join(' | ')}
+                  {safeAnswers.join(' | ')}
                 </p>
               </div>
 
