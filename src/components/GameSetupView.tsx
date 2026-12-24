@@ -85,6 +85,9 @@ export function GameSetupView({
   const [ignoreDiacritics, setIgnoreDiacritics] = useState<boolean>(
     saved?.ignoreDiacritics ?? false
   );
+  const [revealAnswers, setRevealAnswers] = useState<boolean>(
+    saved?.revealAnswers ?? true
+  );
   const [autoAdvanceDelaySec, setAutoAdvanceDelaySec] = useState<number>(
     saved?.autoAdvanceDelaySec ?? 2.5
   );
@@ -143,6 +146,7 @@ export function GameSetupView({
       correctSoundUrl: correctSoundUrl.trim(),
       wrongSoundUrl: wrongSoundUrl.trim(),
       ignoreDiacritics,
+      revealAnswers,
       autoAdvanceDelaySec,
       layoutMode,
       tiktokEnabled,
@@ -157,6 +161,7 @@ export function GameSetupView({
       correctSoundUrl,
       wrongSoundUrl,
       ignoreDiacritics,
+      revealAnswers,
       autoAdvanceDelaySec,
       layoutMode,
       tiktokEnabled,
@@ -371,6 +376,25 @@ export function GameSetupView({
                   <option value={5}>5 giây</option>
                 </select>
               </div>
+            </div>
+
+            <div className="mt-4 border-t border-[#EEF0EE] pt-4">
+              <label className="flex cursor-pointer items-start gap-2.5 text-sm text-[#16211E]">
+                <input
+                  type="checkbox"
+                  checked={revealAnswers}
+                  onChange={(e) => setRevealAnswers(e.target.checked)}
+                  className="mt-0.5 h-4 w-4 shrink-0 rounded accent-[#0F5C47]"
+                />
+                <span>
+                  <span className="font-medium">
+                    Công bố &amp; cho phép xem đáp án
+                  </span>
+                  <span className="mt-0.5 block text-xs text-[#55635F]">
+                    Khi tắt: không hiện đáp án khi hết giờ, trả lời sai, chuyển câu hoặc trong bảng tổng kết.
+                  </span>
+                </span>
+              </label>
             </div>
           </section>
 

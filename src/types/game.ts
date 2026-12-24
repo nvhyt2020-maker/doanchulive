@@ -49,6 +49,7 @@ export interface GameSettings {
   correctSoundUrl: string;
   wrongSoundUrl: string;
   ignoreDiacritics: boolean;
+  revealAnswers: boolean;
   autoAdvanceDelaySec: number;
   layoutMode: StageLayoutMode;
   tiktokEnabled: boolean;

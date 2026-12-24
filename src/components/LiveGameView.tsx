@@ -84,6 +84,7 @@ export function LiveGameView({
 
   const currentQuestion = questions[currentIndex];
   const isVertical = layoutMode === 'vertical';
+  const canRevealAnswers = settings.revealAnswers !== false;
 
   const safeAnswers = useMemo(() => {
     if (!currentQuestion) return [];
@@ -470,7 +471,9 @@ export function LiveGameView({
                   <th className="px-4 py-3">#</th>
                   <th className="px-4 py-3">Câu hỏi</th>
                   <th className="px-4 py-3">Người thắng / Trả lời</th>
-                  <th className="px-4 py-3">Đáp án đúng</th>
+                  {canRevealAnswers && (
+                    <th className="px-4 py-3">Đáp án đúng</th>
+                  )}
                   <th className="px-4 py-3 text-right">Kết quả</th>
                 </tr>
               </thead>
@@ -482,13 +485,17 @@ export function LiveGameView({
                     </td>
                     <td className="px-4 py-3 text-white">{r.questionText}</td>
                     <td className="px-4 py-3 text-white/80">
-                      {r.winnerNickname
+                      {!canRevealAnswers && r.outcome === 'correct'
+                        ? r.winnerNickname || 'Đã trả lời đúng'
+                        : r.winnerNickname
                         ? `${r.winnerNickname} — "${r.userAnswer}"`
                         : r.userAnswer || '—'}
                     </td>
-                    <td className="px-4 py-3 font-medium text-[#F5D07E]">
-                      {r.correctAnswers.join(' | ')}
-                    </td>
+                    {canRevealAnswers && (
+                      <td className="px-4 py-3 font-medium text-[#F5D07E]">
+                        {r.correctAnswers.join(' | ')}
+                      </td>
+                    )}
                     <td className="px-4 py-3 text-right whitespace-nowrap">
                       {r.outcome === 'correct' && (
                         <span className="font-semibold text-[#5EE3AE]">Đúng</span>
@@ -859,7 +866,11 @@ export function LiveGameView({
               className="inline-flex cursor-pointer items-center gap-1.5 underline underline-offset-4 transition-colors hover:text-white disabled:opacity-40"
             >
               <SkipForward className="h-4 w-4" />
-              <span>Hiện đáp án & chuyển câu</span>
+              <span>
+                {canRevealAnswers
+                  ? 'Hiện đáp án & chuyển câu'
+                  : 'Bỏ qua & chuyển câu'}
+              </span>
             </button>
           </div>
         </main>
@@ -884,7 +895,9 @@ export function LiveGameView({
                   : lastOutcome === 'timeout'
                   ? 'Hết thời gian!'
                   : lastOutcome === 'skipped'
-                  ? 'Đáp án đúng'
+                  ? canRevealAnswers
+                    ? 'Đáp án đúng'
+                    : 'Đã bỏ qua câu hỏi'
                   : 'Chưa chính xác!'}
               </h2>
 
@@ -900,12 +913,18 @@ export function LiveGameView({
                 </p>
               )}
 
-              <div className="mt-4 rounded-xl bg-black/35 px-4 py-3.5">
-                <p className="text-xs text-white/65">Đáp án chấp nhận</p>
-                <p className="mt-1 font-display text-2xl font-bold text-[#FFE082]">
-                  {safeAnswers.join(' | ')}
+              {canRevealAnswers ? (
+                <div className="mt-4 rounded-xl bg-black/35 px-4 py-3.5">
+                  <p className="text-xs text-white/65">Đáp án chấp nhận</p>
+                  <p className="mt-1 font-display text-2xl font-bold text-[#FFE082]">
+                    {safeAnswers.join(' | ')}
+                  </p>
+                </div>
+              ) : (
+                <p className="mt-4 text-sm text-[#C8E0D7]">
+                  Đáp án được ẩn theo cài đặt lượt chơi.
                 </p>
-              </div>
+              )}
 
               <button
                 type="button"
